@@ -1,21 +1,17 @@
 Option Explicit
 
 Sub CopyLeadsToTargetFiles()
-    Const SRC_SHEET As String = "Assigning lead"
+    Const SRC_SHEET As String = "Assigning Sheet"
     Const DST_SHEET As String = "Assign lead"
-    Const FIRST_DATA_ROW As Long = 2          ' dòng 1 là header
-    Const COL_PATH As Long = 12               ' cột L
-    Const COL_TIME As Long = 11               ' cột K
+    Const FIRST_DATA_ROW As Long = 3
+    Const COL_PATH As Long = 11     ' cột K = file path
+    Const COL_TIME As Long = 12     ' cột L = thời gian hoàn thành
 
-    Dim wsSrc As Worksheet
-    Dim wbDst As Workbook
-    Dim wsDst As Worksheet
-    Dim lastRow As Long, r As Long
-    Dim filePath As String
-    Dim nextRow As Long, rowCount As Long
+    Dim wsSrc As Worksheet, wbDst As Workbook, wsDst As Worksheet, wb As Workbook
+    Dim lastRow As Long, r As Long, nextRow As Long
+    Dim filePath As String, fileName As String
     Dim wasOpen As Boolean
-    Dim doneCount As Long, errCount As Long
-    Dim errLog As String
+    Dim doneCount As Long, errCount As Long, errLog As String
     Dim prevCalc As XlCalculation
 
     Set wsSrc = ThisWorkbook.Worksheets(SRC_SHEET)
@@ -31,81 +27,69 @@ Sub CopyLeadsToTargetFiles()
     Application.DisplayAlerts = False
     Application.Calculation = xlCalculationManual
 
-    On Error GoTo CleanUp
-
     For r = FIRST_DATA_ROW To lastRow
-        filePath = Trim$(CStr(wsSrc.Cells(r, COL_PATH).Value))
+        On Error GoTo RowErr
+        Set wbDst = Nothing: Set wsDst = Nothing: wasOpen = False
 
-        ' Bỏ qua dòng không có path hoặc đã có thời gian hoàn thành (tránh copy trùng)
+        filePath = Trim$(CStr(wsSrc.Cells(r, COL_PATH).Value))
         If Len(filePath) = 0 Then GoTo NextRow
+        ' Đã có thời gian hoàn thành -> bỏ qua để không copy trùng
         If Len(CStr(wsSrc.Cells(r, COL_TIME).Value)) > 0 Then GoTo NextRow
 
-        Set wbDst = Nothing
-        Set wsDst = Nothing
-        wasOpen = False
+        fileName = Mid$(filePath, InStrRev(filePath, "\") + 1)
 
-        If Dir(filePath) = "" Then
-            errCount = errCount + 1
-            errLog = errLog & "Dòng " & r & ": không tìm thấy file " & filePath & vbCrLf
-            GoTo NextRow
-        End If
-
-        ' Nếu file đã mở sẵn thì dùng lại, không đóng
-        Dim wb As Workbook
+        ' Dùng lại file nếu đã mở sẵn (so khớp theo full path hoặc tên file)
         For Each wb In Application.Workbooks
-            If StrComp(wb.FullName, filePath, vbTextCompare) = 0 Then
-                Set wbDst = wb
-                wasOpen = True
-                Exit For
+            If StrComp(wb.FullName, filePath, vbTextCompare) = 0 _
+               Or StrComp(wb.Name, fileName, vbTextCompare) = 0 Then
+                Set wbDst = wb: wasOpen = True: Exit For
             End If
         Next wb
 
         If wbDst Is Nothing Then
-            Set wbDst = Workbooks.Open(Filename:=filePath, UpdateLinks:=0)
+            Set wbDst = Workbooks.Open(Filename:=filePath, UpdateLinks:=0, Notify:=False)
         End If
+
+        If wbDst.ReadOnly Then Err.Raise vbObjectError + 1, , "File đang ở chế độ Read-Only (có thể người khác đang mở)"
 
         On Error Resume Next
         Set wsDst = wbDst.Worksheets(DST_SHEET)
-        On Error GoTo CleanUp
+        On Error GoTo RowErr
+        If wsDst Is Nothing Then Err.Raise vbObjectError + 2, , "Không có sheet '" & DST_SHEET & "'"
 
-        If wsDst Is Nothing Then
-            errCount = errCount + 1
-            errLog = errLog & "Dòng " & r & ": file không có sheet '" & DST_SHEET & "'" & vbCrLf
-            If Not wasOpen Then wbDst.Close SaveChanges:=False
-            GoTo NextRow
-        End If
-
-        ' Tìm dòng trống kế tiếp dựa trên cột B (cột đầu của vùng dán)
+        ' Dòng trống kế tiếp, dựa trên cột B (đích bắt đầu từ dòng 3 như nguồn)
         nextRow = wsDst.Cells(wsDst.Rows.Count, 2).End(xlUp).Row + 1
         If nextRow < FIRST_DATA_ROW Then nextRow = FIRST_DATA_ROW
 
-        ' Copy giá trị B:I (chỉ values, không kéo theo format/công thức)
         wsDst.Range(wsDst.Cells(nextRow, 2), wsDst.Cells(nextRow, 9)).Value = _
             wsSrc.Range(wsSrc.Cells(r, 2), wsSrc.Cells(r, 9)).Value
 
         wbDst.Save
         If Not wasOpen Then wbDst.Close SaveChanges:=False
 
-        ' Ghi thời gian hoàn thành
-        wsSrc.Cells(r, COL_TIME).Value = Now
         wsSrc.Cells(r, COL_TIME).NumberFormat = "dd/mm/yyyy hh:mm:ss"
+        wsSrc.Cells(r, COL_TIME).Value = Now
         doneCount = doneCount + 1
 
 NextRow:
+        On Error GoTo 0
     Next r
+    GoTo Finish
 
-CleanUp:
-    Dim errNum As Long, errDesc As String
-    errNum = Err.Number: errDesc = Err.Description
+RowErr:
+    errCount = errCount + 1
+    errLog = errLog & "Dòng " & r & ": " & Err.Description & _
+             IIf(Len(filePath) > 218, " [path dài " & Len(filePath) & " ký tự]", "") & vbCrLf
+    If Not wbDst Is Nothing Then
+        If Not wasOpen Then wbDst.Close SaveChanges:=False
+    End If
+    Err.Clear
+    Resume NextRow
 
+Finish:
     Application.Calculation = prevCalc
     Application.DisplayAlerts = True
     Application.ScreenUpdating = True
-
-    If errNum <> 0 Then
-        MsgBox "Lỗi tại dòng " & r & ": " & errDesc, vbCritical
-        Exit Sub
-    End If
 
     MsgBox "Hoàn tất." & vbCrLf & "Thành công: " & doneCount & " dòng" & vbCrLf & _
            "Lỗi: " & errCount & " dòng" & IIf(errCount > 0, vbCrLf & vbCrLf & errLog, ""), _
