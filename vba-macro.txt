@@ -142,6 +142,13 @@ Private Function ProcessFile(ByVal filePath As String, ByVal rowIdx As Variant, 
         Next c
     Next j
 
+    ' Write header (row 2 of source) once if destination sheet is empty
+    If Application.WorksheetFunction.CountA(wsDst.Range(wsDst.Cells(firstRow - 1, firstCol), _
+            wsDst.Cells(firstRow - 1, firstCol + numCols - 1))) = 0 Then
+        wsDst.Cells(firstRow - 1, firstCol).Resize(1, numCols).Value = _
+            ThisWorkbook.Worksheets("Assigning Sheet").Cells(firstRow - 1, firstCol).Resize(1, numCols).Value
+    End If
+
     nextRow = wsDst.Cells(wsDst.Rows.Count, firstCol).End(xlUp).Row + 1
     If nextRow < firstRow Then nextRow = firstRow
 
